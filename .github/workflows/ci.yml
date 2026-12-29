@@ -84,7 +84,7 @@ jobs:
         env:
           SIMPLE_BIN: ${{ steps.sdk.outputs.bin }}
         run: |
-          set -eu
+          set -euo pipefail
           export SIMPLE_HOME="$PWD/_simple_stdlib"
           export SIMPLE_LIB="$PWD/_simple_stdlib/src"
           export SIMPLE_BINARY="$SIMPLE_BIN"
@@ -107,7 +107,9 @@ jobs:
           medical find viewer text=ada | grep -F 'appointment 1  synthetic'
           medical export-roster scheduler out=build/ci/roster.csv
           grep -F "1,SYN-001,'=Ada Example,2027-01-15,09:30,Room 1,synthetic" build/ci/roster.csv
-          if medical import viewer revision=3 from=build/ci/demo.sdn; then echo "::error::a refused role was accepted"; exit 1; fi
+          code=0; medical import viewer revision=3 from=build/ci/demo.sdn > build/ci/refused.txt || code=$?
+          cat build/ci/refused.txt
+          [ "$code" = 1 ] && grep -q 'may not run import' build/ci/refused.txt || { echo "::error::a viewer was not refused as such (exit $code)"; exit 1; }
           medical status viewer | grep -F 'revision 3:'
           # The command entry spec starts this program instead of interpreting it.
           export MEDICAL_BIN="$PWD/build/medical"
