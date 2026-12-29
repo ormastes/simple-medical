@@ -17,7 +17,7 @@ Medical administration and imaging research applications for the [Simple](https:
 | Roster | Lists or exports appointments in date and time order, for one day or all; an export never overwrites a file | CSV only |
 | CSV safety | A name, code or place that starts with `=`, `+`, `-` or `@` gets a leading apostrophe, so a spreadsheet shows it as text | The apostrophe stays in the exported file |
 | Roles | Every command states a role. A role without access is refused before any file is opened | A rule check, not authentication; see below |
-| Storage | One SDN text file with a revision and a SHA-256 seal, replaced by one rename. A change needs the current revision. A stale revision or a damaged file is refused and the saved bytes stay as they were | The seal finds damage; it does not prove who wrote the file. Files over 16 MiB are refused |
+| Storage | One SDN text file with a revision and a SHA-256 seal, replaced by one rename. A change needs the current revision. A stale revision or a damaged file is refused and the saved bytes stay as they were | The seal finds damage; it does not prove who wrote the file. The largest usable file has not been measured; a change that would exceed the limits of the SDN reader is refused |
 | Import | Adds all records of another file in the same format, or none; appointments get new numbers | A subject code that both files hold refuses the import |
 
 ### Roles

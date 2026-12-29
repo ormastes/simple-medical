@@ -1,6 +1,6 @@
 # The appointment list in date and time order, as lines and as CSV.
 
-use medical.admin.model.{AdminBook, Subject, Appointment, find_subject}
+use medical.admin.model.{AdminBook, Appointment, find_subject}
 use medical.admin.store.{MARKER}
 
 fn comes_after(a: Appointment, b: Appointment) -> bool:

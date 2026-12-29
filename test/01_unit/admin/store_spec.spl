@@ -1,5 +1,5 @@
 use std.spec
-use std.nogc_sync_mut.io.file_ops.{file_write, file_write_bytes, file_read_text}
+use std.nogc_sync_mut.io.file_ops.{file_write_bytes}
 use medical.admin.model.{AdminBook, empty_book, add_subject, book_appointment}
 use medical.admin.store.{encode_book, decode_book, seal, load_book, save_book}
 
