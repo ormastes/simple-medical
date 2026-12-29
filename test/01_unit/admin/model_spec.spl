@@ -1,0 +1,52 @@
+use std.spec
+use medical.admin.model.{AdminBook, empty_book, add_subject, book_appointment, merge_books, find_subjects}
+
+fn one_subject() -> AdminBook:
+    add_subject(empty_book(), "SYN-001", "Ada Example").unwrap()
+
+describe "admin model":
+    it "numbers appointments and leaves the given book as it was":
+        val before = one_subject()
+        val after = book_appointment(before, "SYN-001", "2027-01-15", "09:30", "Room 1").unwrap()
+        expect(after.appointments.len()).to_equal(1)
+        expect(after.appointments[0].id).to_equal(1)
+        expect(after.next_id).to_equal(2)
+        expect(before.appointments.len()).to_equal(0)
+        expect(before.next_id).to_equal(1)
+
+    it "refuses a code without the synthetic prefix or with other characters":
+        expect(add_subject(empty_book(), "12345", "Ada").unwrap_err()).to_contain("must start with SYN-")
+        expect(add_subject(empty_book(), "SYN-", "Ada").is_err()).to_equal(true)
+        expect(add_subject(empty_book(), "SYN-a b", "Ada").is_err()).to_equal(true)
+        expect(add_subject(one_subject(), "SYN-001", "Other").unwrap_err()).to_equal("subject SYN-001 already exists")
+
+    it "refuses empty, padded, overlong and multi-line text":
+        for name in ["", " Ada", "Ada ", "A\nB", "A\tB"]:
+            assert_true(add_subject(empty_book(), "SYN-1", name).is_err())
+        var long = ""
+        for _i in 0..121: long = long + "x"
+        assert_true(add_subject(empty_book(), "SYN-1", long).is_err())
+
+    it "refuses impossible dates and times and unknown subjects":
+        for date in ["2027-02-29", "2027-13-01", "2027-1-01", "27-01-01", "2027/01/01", "2027-01-1x", ""]:
+            assert_true(book_appointment(one_subject(), "SYN-001", date, "09:30", "Room").is_err())
+        for time in ["24:00", "09:60", "9:30", "0930", "ab:cd", ""]:
+            assert_true(book_appointment(one_subject(), "SYN-001", "2027-01-15", time, "Room").is_err())
+        assert_true(book_appointment(one_subject(), "SYN-001", "2028-02-29", "23:59", "Room").is_ok())
+        expect(book_appointment(one_subject(), "SYN-002", "2027-01-15", "09:30", "Room").unwrap_err()).to_equal("no subject SYN-002")
+
+    it "finds by part of the code or name in any case":
+        val book = add_subject(one_subject(), "SYN-002", "Ben Sample").unwrap()
+        expect(find_subjects(book, "ada").len()).to_equal(1)
+        expect(find_subjects(book, "syn-").len()).to_equal(2)
+        expect(find_subjects(book, "nobody").len()).to_equal(0)
+
+    it "merges another book under new appointment numbers, or not at all":
+        val mine = book_appointment(one_subject(), "SYN-001", "2027-01-15", "09:30", "Room 1").unwrap()
+        val other = add_subject(empty_book(), "SYN-009", "Cy Fiction").unwrap()
+        val theirs = book_appointment(other, "SYN-009", "2027-01-16", "10:00", "Room 2").unwrap()
+        val merged = merge_books(mine, theirs).unwrap()
+        expect(merged.subjects.len()).to_equal(2)
+        expect(merged.appointments[1].id).to_equal(2)
+        expect(merged.appointments[1].subject).to_equal("SYN-009")
+        expect(merge_books(merged, theirs).unwrap_err()).to_equal("subject SYN-009 already exists")

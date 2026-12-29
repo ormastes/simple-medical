@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '40 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Manifest, Build & Specs (simple-medical)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # `use std.X` resolves only under a src/lib directory next to or above
+      # the source file.
+      - name: Checkout Simple stdlib (sparse)
+        uses: actions/checkout@v4
+        with:
+          repository: ormastes/simple
+          ref: release/1.0.0
+          path: _simple_stdlib
+          fetch-depth: 1
+          sparse-checkout: |
+            src/lib
+          persist-credentials: false
+
+      - name: Verify package manifest
+        run: |
+          set -eu
+          [ -s package.sdn ] || { echo "ERROR: missing or empty package.sdn" >&2; exit 1; }
+          grep -Eq '^[[:space:]]*package[[:space:]]*:' package.sdn
+          grep -Eq '^[[:space:]]*id[[:space:]]*:[[:space:]]*simple-medical[[:space:]]*$' package.sdn
+          [ -s src/main.spl ] || { echo "ERROR: missing entry point src/main.spl" >&2; exit 1; }
+          for dir in lib compiler app; do
+            [ ! -e "src/$dir" ] || { echo "ERROR: src/$dir is the SDK's and must not be committed" >&2; exit 1; }
+          done
+
+      - name: Download and SHA-256 verify latest linux-x86_64 RC compiler
+        id: sdk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sdk_dir="$RUNNER_TEMP/simple-sdk"
+          cache_dir="$RUNNER_TEMP/rc-cache"
+          mkdir -p "$sdk_dir" "$cache_dir"
+          tag=$(gh api 'repos/ormastes/simple/releases?per_page=40' --jq '
+            [ .[] | select(.tag_name | startswith("rc-1.0.0-rc."))
+                  | ([.assets[].name]) as $n
+                  | select(any($n[]; test("^simple-bootstrap-.*-linux-x86_64\\.spk$")))
+                  | select(any($n[]; test("^simple-bootstrap-.*-linux-x86_64\\.spk\\.sha256$")))
+                  | .tag_name ][0] // empty')
+          [ -n "$tag" ] || { echo "ERROR: no linux-x86_64 RC release found" >&2; exit 1; }
+          echo "Using $tag"
+          gh release download "$tag" --repo ormastes/simple --dir "$cache_dir" \
+            --pattern 'simple-bootstrap-*-linux-x86_64.spk' \
+            --pattern 'simple-bootstrap-*-linux-x86_64.spk.sha256'
+          (cd "$cache_dir" && sha256sum -c ./*.sha256)
+          tar -xzf "$cache_dir"/*.spk -C "$sdk_dir" --strip-components=1
+          simple_bin=$(find "$sdk_dir" -maxdepth 3 -type f -name simple | head -n 1)
+          [ -n "$simple_bin" ] && [ -x "$simple_bin" ] || { echo "ERROR: simple binary not found" >&2; exit 1; }
+          "$simple_bin" --version
+          echo "bin=$simple_bin" >> "$GITHUB_OUTPUT"
+
+      # std.spec does not build natively with the released compiler, so the
+      # specs are converted first. See scripts/native_specs.shs.
+      - name: Build natively and run every spec
+        env:
+          SIMPLE_BIN: ${{ steps.sdk.outputs.bin }}
+        run: |
+          set -eu
+          export SIMPLE_HOME="$PWD/_simple_stdlib"
+          export SIMPLE_LIB="$PWD/_simple_stdlib/src"
+          export SIMPLE_BINARY="$SIMPLE_BIN"
+          trap 'rm -rf src/lib src/native_specs src/wrong_spec' EXIT
+          cp -RL "$PWD/_simple_stdlib/src/lib" src/lib
+          mkdir -p build
+          build() {
+            timeout 1200 "$SIMPLE_BIN" compile "$1" --format=native -o "$2" >"$2.log" 2>&1 || {
+              echo "::error::$1 does not build"; grep -E 'rror' "$2.log" | tail -n 40; exit 1; }
+          }
+
+          build src/main.spl build/medical
+          # The command entry spec starts this program instead of interpreting it.
+          export MEDICAL_BIN="$PWD/build/medical"
+
+          # A spec with one wrong expectation must fail and name its line.
+          mkdir -p build/wrong
+          sed '0,/to_equal(/s//to_equal(1 + /' test/01_unit/admin/model_spec.spl > build/wrong/model_spec.spl
+          sh scripts/native_specs.shs wrong_spec build/wrong/model_spec.spl
+          build src/wrong_spec/main.spl build/wrong_spec
+          if ./build/wrong_spec > build/wrong.out; then echo "::error::a wrong expectation passed"; exit 1; fi
+          grep -E '^FAILED build/wrong/model_spec.spl:[0-9]+$' build/wrong.out
+          grep -E '^NATIVE SPECS: .* failed=1$' build/wrong.out
+
+          specs=$(find test -name '*_spec.spl' | sort)
+          sh scripts/native_specs.shs native_specs $specs
+          build src/native_specs/main.spl build/specs
+          ./build/specs

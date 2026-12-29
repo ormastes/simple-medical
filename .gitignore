@@ -1,0 +1,11 @@
+.simple/
+build/
+# Do not ignore src/lib, the SDK stdlib copied in by CI and developers: the
+# released compiler skips ignored files and then finds no std module. CI
+# refuses a commit that contains it.
+/_simple_stdlib/
+*.smf
+*.o
+*.log
+.DS_Store
+/tmp/

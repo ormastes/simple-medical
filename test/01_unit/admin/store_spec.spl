@@ -1,0 +1,48 @@
+use std.spec
+use std.nogc_sync_mut.io.file_ops.{file_write, file_write_bytes, file_read_text}
+use medical.admin.model.{AdminBook, empty_book, add_subject, book_appointment}
+use medical.admin.store.{encode_book, decode_book, seal, load_book, save_book}
+
+fn sample() -> AdminBook:
+    val one = add_subject(empty_book(), "SYN-001", "=Zoë \"Z\", 007").unwrap()
+    book_appointment(one, "SYN-001", "2027-01-15", "09:30", "42").unwrap()
+
+fn body_of(source: text) -> text:
+    source.split("seal: ")[0]
+
+describe "admin store":
+    it "reads back exactly what it wrote, marked synthetic on every record":
+        val source = encode_book(sample())
+        val book = decode_book(source).unwrap()
+        expect(encode_book(book)).to_equal(source)
+        expect(book.subjects[0].name).to_equal("=Zoë \"Z\", 007")
+        expect(book.appointments[0].place).to_equal("42")
+        expect(source.split(", synthetic\n").len()).to_equal(3)
+
+    it "replaces a saved file and reads it again":
+        val path = "build/spec/store.sdn"
+        expect(save_book(path, empty_book()).is_ok()).to_equal(true)
+        expect(save_book(path, sample()).is_ok()).to_equal(true)
+        expect(encode_book(load_book(path).unwrap())).to_equal(encode_book(sample()))
+
+    it "refuses changed, cut and foreign content":
+        val source = encode_book(sample())
+        expect(decode_book(source.replace("2027-01-15", "2027-01-16")).unwrap_err()).to_equal("damaged file: the seal does not match the content")
+        expect(decode_book(body_of(source)).unwrap_err()).to_equal("damaged file: no seal at the end")
+        expect(decode_book("").unwrap_err()).to_equal("not a medical administration file")
+        expect(decode_book("a,b\n1,2\n").unwrap_err()).to_equal("not a medical administration file")
+
+    it "refuses sealed content that breaks a rule":
+        val body = body_of(encode_book(sample()))
+        expect(decode_book(seal(body.replace("format_version: 1", "format_version: 2"))).unwrap_err()).to_contain("format 2")
+        expect(decode_book(seal(body.replace("007\", synthetic", "007\", real"))).unwrap_err()).to_contain("not marked synthetic")
+        expect(decode_book(seal(body.replace("next_id: 2", "next_id: 1"))).unwrap_err()).to_contain("appointment 1")
+        expect(decode_book(seal(body.replace("1, SYN-001", "1, SYN-002"))).unwrap_err()).to_contain("no subject SYN-002")
+        expect(decode_book(seal(body.replace("2027-01-15", "2027-02-30"))).unwrap_err()).to_contain("2027-02-30")
+        expect(decode_book(seal(body + "extra: 1\n")).unwrap_err()).to_contain("unknown section")
+
+    it "names a missing file and refuses bytes that are not text":
+        expect(load_book("build/spec/absent.sdn").unwrap_err()).to_equal("no such file: build/spec/absent.sdn")
+        val bytes: [u8] = [109u8, 255u8, 254u8, 10u8]
+        expect(file_write_bytes("build/spec/bytes.sdn", bytes)).to_equal(true)
+        assert_true(load_book("build/spec/bytes.sdn").is_err())

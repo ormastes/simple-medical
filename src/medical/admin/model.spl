@@ -1,0 +1,122 @@
+# Fictional subjects and their appointments. Every change returns a new book
+# and leaves the given one as it was.
+
+use std.common.time_utils.{days_in_month}
+
+pub val CODE_PREFIX = "SYN-"
+val CODE_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+val MAX_TEXT = 120
+
+pub struct Subject:
+    code: text
+    name: text
+
+pub struct Appointment:
+    id: i64
+    subject: text
+    date: text
+    time: text
+    place: text
+
+pub struct AdminBook:
+    revision: i64
+    next_id: i64
+    subjects: [Subject]
+    appointments: [Appointment]
+
+pub fn empty_book() -> AdminBook:
+    AdminBook(revision: 1, next_id: 1, subjects: [], appointments: [])
+
+# A whole number of up to 18 digits, no sign.
+pub fn parse_whole(raw: text) -> i64?:
+    if raw == "" or raw.len() > 18: return None
+    for c in raw.chars():
+        if not "0123456789".contains(c.to_text()): return None
+    Some(raw.to_i64())
+
+fn check_text(what: text, value: text) -> Result<Nil, text>:
+    if value == "": return Err("{what} is empty")
+    if value != value.trim(): return Err("{what} starts or ends with a space")
+    if value.len() > MAX_TEXT: return Err("{what} is longer than {MAX_TEXT} characters")
+    for c in value.chars():
+        if c.to_text() < " ": return Err("{what} holds a control character")
+    Ok(nil)
+
+pub fn check_subject(subject: Subject) -> Result<Nil, text>:
+    check_text("code", subject.code)?
+    if not subject.code.starts_with(CODE_PREFIX) or subject.code == CODE_PREFIX:
+        return Err("code {subject.code} must start with {CODE_PREFIX}: only fictional subjects belong here")
+    for c in subject.code.chars():
+        if not CODE_CHARS.contains(c.to_text()): return Err("code {subject.code} may hold only A-Z, 0-9 and -")
+    check_text("name", subject.name)
+
+# "2027-01-15" as three numbers; None when a part has the wrong length.
+fn split_numbers(raw: text, mark: text, sizes: [i64]) -> [i64]?:
+    val parts = raw.split(mark)
+    if parts.len() != sizes.len(): return None
+    var out: [i64] = []
+    for i in 0..parts.len():
+        if parts[i].len() != sizes[i]: return None
+        val n = parse_whole(parts[i])
+        if n.is_none(): return None
+        out.push(n.unwrap())
+    Some(out)
+
+pub fn check_date(raw: text) -> Result<Nil, text>:
+    val parts = split_numbers(raw, "-", [4, 2, 2])
+    if parts.is_some():
+        val ymd = parts.unwrap()
+        if ymd[1] >= 1 and ymd[1] <= 12 and ymd[2] >= 1 and ymd[2] <= days_in_month(ymd[0], ymd[1]): return Ok(nil)
+    Err("not a date like 2027-01-15: {raw}")
+
+fn check_time(raw: text) -> Result<Nil, text>:
+    val parts = split_numbers(raw, ":", [2, 2])
+    if parts.is_some():
+        val hm = parts.unwrap()
+        if hm[0] < 24 and hm[1] < 60: return Ok(nil)
+    Err("not a time like 09:30: {raw}")
+
+pub fn check_appointment(item: Appointment) -> Result<Nil, text>:
+    check_date(item.date)?
+    check_time(item.time)?
+    check_text("place", item.place)
+
+pub fn find_subject(book: AdminBook, code: text) -> Subject?:
+    for s in book.subjects:
+        if s.code == code: return Some(s)
+    None
+
+pub fn add_subject(book: AdminBook, code: text, name: text) -> Result<AdminBook, text>:
+    val subject = Subject(code: code, name: name)
+    check_subject(subject)?
+    if find_subject(book, code).is_some(): return Err("subject {code} already exists")
+    Ok(AdminBook(revision: book.revision, next_id: book.next_id,
+        subjects: book.subjects + [subject], appointments: book.appointments))
+
+pub fn book_appointment(book: AdminBook, code: text, date: text, time: text, place: text) -> Result<AdminBook, text>:
+    val item = Appointment(id: book.next_id, subject: code, date: date, time: time, place: place)
+    check_appointment(item)?
+    if find_subject(book, code).is_none(): return Err("no subject {code}")
+    Ok(AdminBook(revision: book.revision, next_id: book.next_id + 1,
+        subjects: book.subjects, appointments: book.appointments + [item]))
+
+# Subjects whose code or name contains the text, in any case.
+pub fn find_subjects(book: AdminBook, wanted: text) -> [Subject]:
+    val low = wanted.to_lower()
+    var out: [Subject] = []
+    for s in book.subjects:
+        if s.code.to_lower().contains(low) or s.name.to_lower().contains(low): out.push(s)
+    out
+
+# Adds every record of `other`. A subject code both hold refuses the whole
+# merge. Added appointments get new numbers.
+pub fn merge_books(book: AdminBook, other: AdminBook) -> Result<AdminBook, text>:
+    for s in other.subjects:
+        if find_subject(book, s.code).is_some(): return Err("subject {s.code} already exists")
+    var added: [Appointment] = []
+    var id = book.next_id
+    for a in other.appointments:
+        added.push(Appointment(id: id, subject: a.subject, date: a.date, time: a.time, place: a.place))
+        id = id + 1
+    Ok(AdminBook(revision: book.revision, next_id: id,
+        subjects: book.subjects + other.subjects, appointments: book.appointments + added))

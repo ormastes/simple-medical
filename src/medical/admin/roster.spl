@@ -1,0 +1,50 @@
+# The appointment list in date and time order, as lines and as CSV.
+
+use medical.admin.model.{AdminBook, Subject, Appointment, find_subject}
+use medical.admin.store.{MARKER}
+
+fn comes_after(a: Appointment, b: Appointment) -> bool:
+    if a.date != b.date: return a.date > b.date
+    if a.time != b.time: return a.time > b.time
+    a.id > b.id
+
+# Appointments of one day, or all of them, in order.
+pub fn roster(book: AdminBook, date: text?) -> [Appointment]:
+    var out: [Appointment] = []
+    for a in book.appointments:
+        if date.is_none() or date.unwrap() == a.date:
+            out.push(a)
+            var i = out.len() - 1
+            while i > 0 and comes_after(out[i - 1], a):
+                out[i] = out[i - 1]
+                i = i - 1
+            out[i] = a
+    out
+
+fn name_of(book: AdminBook, code: text) -> text:
+    val subject = find_subject(book, code)
+    if subject.is_none(): return ""
+    subject.unwrap().name
+
+pub fn appointment_line(book: AdminBook, a: Appointment) -> text:
+    "{a.date} {a.time}  {a.subject}  {name_of(book, a.subject)}  {a.place}  appointment {a.id}  {MARKER}"
+
+pub fn roster_lines(book: AdminBook, date: text?) -> [text]:
+    var out: [text] = []
+    for a in roster(book, date): out.push(appointment_line(book, a))
+    out
+
+# A spreadsheet runs a cell that starts with = + - or @ as a formula, quoted
+# or not. A leading apostrophe makes it plain text.
+pub fn csv_cell(value: text) -> text:
+    var safe = value
+    for mark in ["=", "+", "-", "@"]:
+        if value.starts_with(mark): safe = "'" + value
+    if safe.contains(",") or safe.contains("\""): return "\"" + safe.replace("\"", "\"\"") + "\""
+    safe
+
+pub fn roster_csv(book: AdminBook, date: text?) -> text:
+    var lines: [text] = ["appointment,subject,name,date,time,place,marker"]
+    for a in roster(book, date):
+        lines.push([a.id.to_text(), csv_cell(a.subject), csv_cell(name_of(book, a.subject)), a.date, a.time, csv_cell(a.place), MARKER].join(","))
+    lines.join("\r\n") + "\r\n"
