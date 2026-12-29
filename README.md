@@ -6,7 +6,7 @@ Medical administration and imaging research applications for the [Simple](https:
 
 **Fictional data only.** This is not a medical device and is not for clinical use. It must not hold real patient data: there is no encryption, no login and no record of who read or changed what. Do not commit patient data to this repository.
 
-**Evidence level: unit and command tests only.** The specs were run with the bootstrap seed on Windows x86-64, interpreted. The CI workflow is written to build the program and the specs natively with the released compiler on Linux x86-64; it has not run yet.
+**Evidence level: unit and command tests only.** The specs were run with the bootstrap seed on Windows x86-64, interpreted. CI builds the program and the specs natively with the released compiler on Linux x86-64 and runs them. No other platform has been tried natively.
 
 ## What works
 
