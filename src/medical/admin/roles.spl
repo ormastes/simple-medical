@@ -1,0 +1,12 @@
+# Which role may run which command. The caller states the role; nothing here
+# proves who the caller is.
+
+pub fn commands_of(role: text) -> [text]:
+    if role == "viewer": return ["status", "find", "roster"]
+    if role == "scheduler": return ["status", "find", "roster", "add-subject", "book", "export-roster"]
+    if role == "administrator": return ["status", "find", "roster", "add-subject", "book", "export-roster", "init", "import"]
+    []
+
+pub fn check_role(role: text, command: text) -> Result<Nil, text>:
+    if commands_of(role).contains(command): return Ok(nil)
+    Err("role {role} may not run {command}")

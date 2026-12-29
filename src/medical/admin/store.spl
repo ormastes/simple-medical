@@ -1,0 +1,125 @@
+# The one saved file: SDN text that ends with a SHA-256 seal of everything
+# above it. The seal finds damage; it does not prove who wrote the file.
+
+use std.common.crypto.sha256.{sha256_text}
+use std.common.sdn.value.{SdnValue}
+use std.common.sdn.encode.{sdn_encode_canonical}
+use std.common.sdn.strict_v1.{sdn_parse_strict_v1}
+use std.common.sdn.strict_types_v1.{SdnStrictLimitsV1}
+use std.nogc_sync_mut.io.file_ops.{file_exists, file_atomic_write_text_durable}
+use std.nogc_sync_mut.io_runtime.{read_file_text_result}
+use medical.admin.model.{AdminBook, Subject, Appointment, check_subject, check_appointment}
+
+val FORMAT_VERSION = 1
+val FIRST_LINE = "medical_admin:\n"
+val SUBJECT_COLUMNS = "code, name, marker"
+val APPOINTMENT_COLUMNS = "id, subject, date, time, place, marker"
+pub val MARKER = "synthetic"
+
+fn cell(value: text) -> text:
+    sdn_encode_canonical(SdnValue.String(value))
+
+pub fn seal(body: text) -> text:
+    body + "seal: \"" + sha256_text(body) + "\"\n"
+
+pub fn encode_book(book: AdminBook) -> text:
+    var parts: [text] = [FIRST_LINE]
+    parts.push("    format_version: {FORMAT_VERSION}\n    revision: {book.revision}\n    next_id: {book.next_id}\n")
+    parts.push("subjects |{SUBJECT_COLUMNS}|\n")
+    for s in book.subjects:
+        parts.push("    {cell(s.code)}, {cell(s.name)}, {MARKER}\n")
+    parts.push("appointments |{APPOINTMENT_COLUMNS}|\n")
+    for a in book.appointments:
+        parts.push("    {a.id}, {cell(a.subject)}, {cell(a.date)}, {cell(a.time)}, {cell(a.place)}, {MARKER}\n")
+    seal(parts.join(""))
+
+fn header_whole(doc: SdnValue, key: text) -> Result<i64, text>:
+    val head = doc.get("medical_admin")
+    if head.is_some():
+        val found = head.unwrap().get(key)
+        if found.is_some():
+            val n = found.unwrap().as_i64()
+            if n.is_some() and n.unwrap() >= 1: return Ok(n.unwrap())
+    Err("damaged file: {key} is not a positive whole number")
+
+fn table_rows(doc: SdnValue, name: text, columns: text) -> Result<[[SdnValue]], text>:
+    val found = doc.get(name)
+    if found.is_none(): return Err("damaged file: no {name}")
+    match found.unwrap():
+        case SdnValue.Table(headers, rows):
+            if headers.join(", ") != columns: return Err("damaged file: unknown columns in {name}")
+            return Ok(rows)
+        case _: return Err("damaged file: {name} is not a table")
+
+fn text_cells(row: [SdnValue], first: i64) -> Result<[text], text>:
+    var out: [text] = []
+    for i in first..row.len():
+        val value = row[i].as_str()
+        if value.is_none(): return Err("damaged file: a cell is not text")
+        out.push(value.unwrap())
+    if out[out.len() - 1] != MARKER: return Err("record {out[0]} is not marked {MARKER}")
+    Ok(out)
+
+# The text above the seal line, once the seal is known to match it.
+fn sealed_body(source: text) -> Result<text, text>:
+    if not source.starts_with(FIRST_LINE): return Err("not a medical administration file")
+    val lines = source.split("\n")
+    val count = lines.len()
+    if lines[count - 1] != "" or not lines[count - 2].starts_with("seal: "): return Err("damaged file: no seal at the end")
+    val end = source.len() - lines[count - 2].len() - 1
+    val body = source[0..end]
+    if seal(body) != source: return Err("damaged file: the seal does not match the content")
+    Ok(body)
+
+pub fn decode_book(source: text) -> Result<AdminBook, text>:
+    val body = sealed_body(source)?
+    val limits = SdnStrictLimitsV1(max_source_bytes: 16777216)
+    val parsed = sdn_parse_strict_v1(body, limits)
+    if parsed.is_err():
+        val issue = parsed.unwrap_err()
+        return Err("damaged file: line {issue.line}: {issue.message}")
+    val doc = parsed.unwrap().value
+    val version = header_whole(doc, "format_version")?
+    if version != FORMAT_VERSION: return Err("file has format {version}; this program reads format {FORMAT_VERSION}")
+    if doc.len() != 3: return Err("damaged file: unknown section")
+    val revision = header_whole(doc, "revision")?
+    val next_id = header_whole(doc, "next_id")?
+
+    var known: Dict<text, bool> = {}
+    var subjects: [Subject] = []
+    for row in table_rows(doc, "subjects", SUBJECT_COLUMNS)?:
+        val cells = text_cells(row, 0)?
+        val subject = Subject(code: cells[0], name: cells[1])
+        check_subject(subject)?
+        if known.contains_key(subject.code): return Err("damaged file: subject {subject.code} is there twice")
+        known[subject.code] = true
+        subjects.push(subject)
+
+    var appointments: [Appointment] = []
+    var last = 0
+    for row in table_rows(doc, "appointments", APPOINTMENT_COLUMNS)?:
+        val id = row[0].as_i64()
+        if id.is_none(): return Err("damaged file: an appointment has no number")
+        val n = id.unwrap()
+        if n <= last or n >= next_id: return Err("damaged file: appointment {n} is out of order")
+        last = n
+        val cells = text_cells(row, 1)?
+        val item = Appointment(id: n, subject: cells[0], date: cells[1], time: cells[2], place: cells[3])
+        check_appointment(item)?
+        if not known.contains_key(item.subject): return Err("damaged file: appointment {n}: no subject {item.subject}")
+        appointments.push(item)
+    Ok(AdminBook(revision: revision, next_id: next_id, subjects: subjects, appointments: appointments))
+
+pub fn load_book(path: text) -> Result<AdminBook, text>:
+    if not file_exists(path): return Err("no such file: {path}")
+    val source = read_file_text_result(path)
+    if source.is_err(): return Err("cannot read {path}: {source.unwrap_err()}")
+    decode_book(source.unwrap())
+
+# Replaces the file in one rename, or leaves it as it was. The new content is
+# read back in memory first, so a file this program cannot open is never saved.
+pub fn save_book(path: text, book: AdminBook) -> Result<Nil, text>:
+    val source = encode_book(book)
+    decode_book(source)?
+    if file_atomic_write_text_durable(path, source).is_err(): return Err("cannot write {path}")
+    Ok(nil)

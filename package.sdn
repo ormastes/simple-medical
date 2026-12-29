@@ -1,0 +1,13 @@
+package:
+  id: simple-medical
+  name: simple-medical
+  version: 0.1.0
+  license: Apache-2.0
+  repository: https://github.com/ormastes/simple-medical
+  entrypoints:
+    - src/main.spl
+  donor_repository: https://github.com/ormastes/simple
+  donor_branch: release/1.0.0
+  tested_sdk_commit: 414bab6fd07ab0d10c039f1ca1e0dda1b56c310b
+  tested_sdk_mode: seed-interpreter-diagnostic
+  tested_target: windows-x86_64

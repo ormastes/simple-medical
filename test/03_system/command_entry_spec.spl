@@ -1,0 +1,43 @@
+# Starts the real program once per command, so nothing but the file carries
+# state between them. MEDICAL_BIN names a native build; without it the
+# running Simple program interprets src/main.spl.
+use std.spec
+use std.nogc_sync_mut.io.file_ops.{file_read_text, file_exists, file_remove}
+use std.nogc_sync_mut.io.process_ops.{process_run_bounded}
+use std.nogc_sync_mut.io.self_exe_ops.{self_exe_path}
+use std.nogc_sync_mut.io_runtime.{env_get_or}
+
+struct Ran:
+    out: text
+    code: i64
+
+fn medical(args: [text]) -> Ran:
+    val built = env_get_or("MEDICAL_BIN", "")
+    if built != "":
+        val (out, _err, code) = process_run_bounded(built, args, 60000, 1048576)
+        return Ran(out: out, code: code)
+    val (out, _err, code) = process_run_bounded(self_exe_path().unwrap(), ["run", "src/main.spl"] + args, 120000, 1048576)
+    Ran(out: out, code: code)
+
+describe "command entry":
+    it "creates, finds, lists and exports across separate runs":
+        val store = "store=build/spec/entry.sdn"
+        for path in ["build/spec/entry.sdn", "build/spec/entry.csv"]:
+            if file_exists(path): file_remove(path)
+        expect(medical(["init", store, "role=administrator"]).code).to_equal(0)
+        expect(medical(["add-subject", store, "role=scheduler", "revision=1", "code=SYN-001", "name=Ada Example"]).code).to_equal(0)
+        expect(medical(["book", store, "role=scheduler", "revision=2", "subject=SYN-001", "date=2027-01-15", "time=09:30", "place=@Room 1"]).code).to_equal(0)
+        val found = medical(["find", store, "role=viewer", "text=Ada"])
+        expect(found.code).to_equal(0)
+        expect(found.out).to_contain("appointment 1  synthetic")
+        expect(medical(["roster", store, "role=viewer"]).out).to_contain("2027-01-15 09:30  SYN-001  Ada Example")
+        expect(medical(["export-roster", store, "role=scheduler", "out=build/spec/entry.csv"]).code).to_equal(0)
+        expect(file_read_text("build/spec/entry.csv")).to_contain("1,SYN-001,Ada Example,2027-01-15,09:30,'@Room 1,synthetic")
+
+    it "exits with an error and changes nothing when the role has no access":
+        val before = file_read_text("build/spec/entry.sdn")
+        val refused = medical(["add-subject", "store=build/spec/entry.sdn", "role=viewer", "revision=3", "code=SYN-002", "name=Ben"])
+        expect(refused.code).to_equal(1)
+        expect(refused.out).to_contain("role viewer may not run add-subject")
+        expect(file_read_text("build/spec/entry.sdn")).to_equal(before)
+        expect(medical(["nonsense"]).code).to_equal(2)

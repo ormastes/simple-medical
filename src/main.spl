@@ -1,0 +1,9 @@
+# Medical administration with fictional records: the one command-line entry.
+
+use std.nogc_sync_mut.sffi.cli_args.{get_cli_args}
+use medical.admin.cli.{run_command}
+
+fn main() -> i64:
+    val result = run_command(get_cli_args())
+    print result.output
+    result.code

@@ -1,0 +1,148 @@
+# One command: a name and option=value words. The role is checked before any
+# file is opened, and a change is written only after all of it was accepted.
+
+use std.nogc_sync_mut.io.file_ops.{file_exists, file_atomic_write_text_durable}
+use medical.admin.model.{AdminBook, empty_book, add_subject, book_appointment, find_subjects, merge_books, check_date, parse_whole}
+use medical.admin.roles.{check_role}
+use medical.admin.roster.{roster, roster_lines, roster_csv, appointment_line}
+use medical.admin.store.{MARKER, load_book, save_book}
+
+val USAGE = """usage: <command> store=<file> role=<role> [option=value ...]
+  init                                      administrator
+  import         revision= from=            administrator
+  add-subject    revision= code= name=      scheduler, administrator
+  book           revision= subject= date= time= place=
+                                            scheduler, administrator
+  export-roster  out= [date=]               scheduler, administrator
+  status                                    every role
+  find           text=                      every role
+  roster         [date=]                    every role
+Fictional data only. A subject code starts with SYN-."""
+
+pub struct CommandResult:
+    code: i64
+    output: text
+
+struct Option2:
+    key: text
+    value: text
+
+# Options a command takes besides store= and role=; None for no such command.
+fn options_of(command: text) -> [text]?:
+    if command == "init" or command == "status": return Some([])
+    if command == "import": return Some(["revision", "from"])
+    if command == "add-subject": return Some(["revision", "code", "name"])
+    if command == "book": return Some(["revision", "subject", "date", "time", "place"])
+    if command == "export-roster": return Some(["out", "date"])
+    if command == "find": return Some(["text"])
+    if command == "roster": return Some(["date"])
+    None
+
+fn option(options: [Option2], key: text) -> text?:
+    for o in options:
+        if o.key == key: return Some(o.value)
+    None
+
+fn need(options: [Option2], key: text) -> Result<text, text>:
+    val value = option(options, key)
+    if value.is_none(): return Err("missing {key}=")
+    Ok(value.unwrap())
+
+fn parse_options(words: [text], allowed: [text]) -> Result<[Option2], text>:
+    var out: [Option2] = []
+    for word in words:
+        val key = word.split("=")[0]
+        if key == word: return Err("expected option=value: {word}")
+        if not allowed.contains(key): return Err("unknown option {key}=")
+        if option(out, key).is_some(): return Err("option {key}= given twice")
+        out.push(Option2(key: key, value: word[(key.len() + 1)..word.len()]))
+    Ok(out)
+
+fn date_option(options: [Option2]) -> Result<text?, text>:
+    val date = option(options, "date")
+    if date.is_some(): check_date(date.unwrap())?
+    Ok(date)
+
+# The stored book, if it is still at the revision the caller looked at.
+fn load_expected(path: text, options: [Option2]) -> Result<AdminBook, text>:
+    val raw = need(options, "revision")?
+    val expected = parse_whole(raw)
+    if expected.is_none(): return Err("revision {raw} is not a whole number")
+    val book = load_book(path)?
+    if book.revision != expected.unwrap():
+        return Err("stale revision {raw}: the store is at revision {book.revision}; look at it again and retry")
+    Ok(book)
+
+fn save_next(path: text, book: AdminBook) -> Result<text, text>:
+    val next = AdminBook(revision: book.revision + 1, next_id: book.next_id, subjects: book.subjects, appointments: book.appointments)
+    save_book(path, next)?
+    Ok("revision {next.revision}")
+
+fn init_store(path: text) -> Result<text, text>:
+    if file_exists(path): return Err("{path} already exists")
+    save_book(path, empty_book())?
+    Ok("created {path}\nrevision 1")
+
+fn import_records(path: text, options: [Option2]) -> Result<text, text>:
+    val from = need(options, "from")?
+    val book = load_expected(path, options)?
+    val incoming = load_book(from)
+    if incoming.is_err(): return Err("import: {incoming.unwrap_err()}")
+    val other = incoming.unwrap()
+    val merged = merge_books(book, other)?
+    val saved = save_next(path, merged)?
+    Ok("imported {other.subjects.len()} subjects, {other.appointments.len()} appointments\n{saved}")
+
+fn export_roster(path: text, options: [Option2]) -> Result<text, text>:
+    val out = need(options, "out")?
+    val date = date_option(options)?
+    val book = load_book(path)?
+    # Also keeps a second spelling of the store's own path from replacing it.
+    if file_exists(out): return Err("{out} already exists")
+    if file_atomic_write_text_durable(out, roster_csv(book, date)).is_err(): return Err("cannot write {out}")
+    Ok("wrote {roster(book, date).len()} appointments to {out}")
+
+fn find_records(path: text, options: [Option2]) -> Result<text, text>:
+    val wanted = need(options, "text")?
+    val book = load_book(path)?
+    var lines: [text] = []
+    for s in find_subjects(book, wanted):
+        lines.push("subject {s.code}  {s.name}  {MARKER}")
+        for a in roster(book, None):
+            if a.subject == s.code: lines.push("  " + appointment_line(book, a))
+    if lines.len() == 0: return Ok("nothing found")
+    Ok(lines.join("\n"))
+
+fn list_roster(path: text, options: [Option2]) -> Result<text, text>:
+    val date = date_option(options)?
+    val lines = roster_lines(load_book(path)?, date)
+    if lines.len() == 0: return Ok("no appointments")
+    Ok(lines.join("\n"))
+
+fn execute(command: text, words: [text], extra: [text]) -> Result<text, text>:
+    val options = parse_options(words, ["store", "role"] + extra)?
+    check_role(need(options, "role")?, command)?
+    val path = need(options, "store")?
+    if command == "init": return init_store(path)
+    if command == "import": return import_records(path, options)
+    if command == "export-roster": return export_roster(path, options)
+    if command == "find": return find_records(path, options)
+    if command == "roster": return list_roster(path, options)
+    if command == "add-subject":
+        val book = load_expected(path, options)?
+        return save_next(path, add_subject(book, need(options, "code")?, need(options, "name")?)?)
+    if command == "book":
+        val book = load_expected(path, options)?
+        val next = book_appointment(book, need(options, "subject")?, need(options, "date")?, need(options, "time")?, need(options, "place")?)?
+        return save_next(path, next)
+    val book = load_book(path)?
+    Ok("revision {book.revision}: {book.subjects.len()} subjects, {book.appointments.len()} appointments, all {MARKER}")
+
+# Exit code 0: done. 1: refused or failed, nothing changed. 2: no such command.
+pub fn run_command(args: [text]) -> CommandResult:
+    if args.len() == 0: return CommandResult(code: 2, output: USAGE)
+    val extra = options_of(args[0])
+    if extra.is_none(): return CommandResult(code: 2, output: USAGE)
+    val result = execute(args[0], args.slice(1, args.len()), extra.unwrap())
+    if result.is_err(): return CommandResult(code: 1, output: "error: " + result.unwrap_err())
+    CommandResult(code: 0, output: result.unwrap())

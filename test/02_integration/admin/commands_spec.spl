@@ -1,0 +1,105 @@
+use std.spec
+use std.nogc_sync_mut.io.file_ops.{file_write, file_read_text, file_exists, file_remove}
+use medical.admin.cli.{CommandResult, run_command}
+use medical.admin.model.{empty_book, add_subject}
+use medical.admin.store.{encode_book}
+
+fn run(line: text) -> CommandResult:
+    run_command(line.split("|"))
+
+fn remove_if_there(path: text):
+    if file_exists(path): file_remove(path)
+
+# A store at revision 3 with one subject and one appointment.
+fn fresh(path: text):
+    remove_if_there(path)
+    assert_equal_code(run("init|store={path}|role=administrator"), 0)
+    assert_equal_code(run("add-subject|store={path}|role=scheduler|revision=1|code=SYN-001|name=Ada Example"), 0)
+    assert_equal_code(run("book|store={path}|role=scheduler|revision=2|subject=SYN-001|date=2027-01-15|time=09:30|place=Room 1"), 0)
+
+fn assert_equal_code(result: CommandResult, code: i64):
+    if result.code != code: panic("expected exit {code}: {result.output}")
+
+describe "admin commands":
+    it "finds a stored subject and appointment by reading the file again":
+        fresh("build/spec/find.sdn")
+        val found = run("find|store=build/spec/find.sdn|role=viewer|text=ada")
+        expect(found.code).to_equal(0)
+        expect(found.output).to_contain("subject SYN-001  Ada Example  synthetic")
+        expect(found.output).to_contain("2027-01-15 09:30  SYN-001  Ada Example  Room 1  appointment 1  synthetic")
+        expect(run("status|store=build/spec/find.sdn|role=viewer").output).to_equal("revision 3: 1 subjects, 1 appointments, all synthetic")
+
+    it "refuses every command its role does not cover, before touching a file":
+        fresh("build/spec/role.sdn")
+        val before = file_read_text("build/spec/role.sdn")
+        remove_if_there("build/spec/role.csv")
+        remove_if_there("build/spec/role-new.sdn")
+        val s = "store=build/spec/role.sdn|revision=3"
+        for line in ["add-subject|{s}|role=viewer|code=SYN-002|name=Ben", "book|{s}|role=viewer|subject=SYN-001|date=2027-01-16|time=10:00|place=Room", "import|{s}|role=scheduler|from=build/spec/role.sdn", "export-roster|store=build/spec/role.sdn|role=viewer|out=build/spec/role.csv", "init|store=build/spec/role-new.sdn|role=scheduler", "roster|store=build/spec/role.sdn|role=guest"]:
+            val refused = run(line)
+            expect(refused.code).to_equal(1)
+            expect(refused.output).to_contain("may not run")
+        expect(file_read_text("build/spec/role.sdn")).to_equal(before)
+        expect(file_exists("build/spec/role.csv")).to_equal(false)
+        expect(file_exists("build/spec/role-new.sdn")).to_equal(false)
+        expect(run("roster|store=build/spec/role.sdn").output).to_contain("missing role=")
+
+    it "refuses a stale or missing revision and keeps the saved bytes":
+        fresh("build/spec/stale.sdn")
+        val before = file_read_text("build/spec/stale.sdn")
+        val stale = run("add-subject|store=build/spec/stale.sdn|role=scheduler|revision=2|code=SYN-002|name=Ben")
+        expect(stale.code).to_equal(1)
+        expect(stale.output).to_equal("error: stale revision 2: the store is at revision 3; look at it again and retry")
+        expect(run("add-subject|store=build/spec/stale.sdn|role=scheduler|code=SYN-002|name=Ben").output).to_contain("missing revision=")
+        expect(run("add-subject|store=build/spec/stale.sdn|role=scheduler|revision=x|code=SYN-002|name=Ben").output).to_contain("not a whole number")
+        expect(file_read_text("build/spec/stale.sdn")).to_equal(before)
+
+    it "refuses a damaged store and leaves it for inspection":
+        fresh("build/spec/damaged.sdn")
+        val damaged = file_read_text("build/spec/damaged.sdn").replace("Ada", "Eve")
+        expect(file_write("build/spec/damaged.sdn", damaged)).to_equal(true)
+        val result = run("add-subject|store=build/spec/damaged.sdn|role=scheduler|revision=3|code=SYN-002|name=Ben")
+        expect(result.code).to_equal(1)
+        expect(result.output).to_contain("damaged file")
+        expect(run("roster|store=build/spec/damaged.sdn|role=viewer").code).to_equal(1)
+        expect(run("init|store=build/spec/damaged.sdn|role=administrator").output).to_contain("already exists")
+        expect(file_read_text("build/spec/damaged.sdn")).to_equal(damaged)
+
+    it "imports a whole file or nothing":
+        fresh("build/spec/import.sdn")
+        val before = file_read_text("build/spec/import.sdn")
+        val good = encode_book(add_subject(empty_book(), "SYN-009", "Cy Fiction").unwrap())
+        val line = "import|store=build/spec/import.sdn|role=administrator|revision=3|from=build/spec/incoming.sdn"
+        for bad in [good.replace("Cy", "Di"), good.split("seal")[0], "", before]:
+            expect(file_write("build/spec/incoming.sdn", bad)).to_equal(true)
+            expect(run(line).code).to_equal(1)
+            expect(file_read_text("build/spec/import.sdn")).to_equal(before)
+        remove_if_there("build/spec/incoming.sdn")
+        expect(run(line).output).to_equal("error: import: no such file: build/spec/incoming.sdn")
+        expect(file_write("build/spec/incoming.sdn", good)).to_equal(true)
+        expect(run(line).output).to_equal("imported 1 subjects, 0 appointments\nrevision 4")
+        expect(run("find|store=build/spec/import.sdn|role=viewer|text=SYN-009").output).to_contain("Cy Fiction")
+
+    it "exports a safe roster and never overwrites a file":
+        fresh("build/spec/export.sdn")
+        remove_if_there("build/spec/export.csv")
+        expect(run("add-subject|store=build/spec/export.sdn|role=scheduler|revision=3|code=SYN-002|name==HYPERLINK(1)").code).to_equal(0)
+        expect(run("book|store=build/spec/export.sdn|role=scheduler|revision=4|subject=SYN-002|date=2027-01-14|time=08:00|place=Room 2").code).to_equal(0)
+        val export_line = "export-roster|store=build/spec/export.sdn|role=scheduler|out=build/spec/export.csv"
+        expect(run(export_line).output).to_equal("wrote 2 appointments to build/spec/export.csv")
+        val csv = file_read_text("build/spec/export.csv")
+        expect(csv).to_contain("\r\n2,SYN-002,'=HYPERLINK(1),2027-01-14,08:00,Room 2,synthetic\r\n")
+        val store = file_read_text("build/spec/export.sdn")
+        expect(run(export_line).output).to_contain("already exists")
+        expect(run("export-roster|store=build/spec/export.sdn|role=scheduler|out=build/spec/../spec/export.sdn").output).to_contain("already exists")
+        expect(file_read_text("build/spec/export.csv")).to_equal(csv)
+        expect(file_read_text("build/spec/export.sdn")).to_equal(store)
+
+    it "answers a wrong command line with the usage or the wrong option":
+        expect(run("").code).to_equal(2)
+        expect(run_command([]).output).to_contain("usage:")
+        expect(run("delete|role=administrator").code).to_equal(2)
+        expect(run("status|store=a|store=b|role=viewer").output).to_equal("error: option store= given twice")
+        expect(run("status|store=a|role=viewer|nmae=x").output).to_equal("error: unknown option nmae=")
+        expect(run("status|store|role=viewer").output).to_equal("error: expected option=value: store")
+        expect(run("roster|store=a|role=viewer|date=tomorrow").output).to_contain("tomorrow")

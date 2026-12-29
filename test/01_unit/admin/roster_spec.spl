@@ -1,0 +1,38 @@
+use std.spec
+use medical.admin.model.{AdminBook, empty_book, add_subject, book_appointment}
+use medical.admin.roster.{csv_cell, roster_csv, roster_lines}
+
+fn sample() -> AdminBook:
+    val one = add_subject(empty_book(), "SYN-001", "=1+1").unwrap()
+    val two = add_subject(one, "SYN-002", "Sample, \"Ben\"").unwrap()
+    val late = book_appointment(two, "SYN-001", "2027-01-15", "14:00", "@Room").unwrap()
+    val early = book_appointment(late, "SYN-002", "2027-01-15", "09:30", "Room 1").unwrap()
+    book_appointment(early, "SYN-002", "2027-01-14", "16:00", "Room 1").unwrap()
+
+describe "roster":
+    it "makes cells safe that a spreadsheet would run as a formula":
+        expect(csv_cell("=1+1")).to_equal("'=1+1")
+        expect(csv_cell("+1")).to_equal("'+1")
+        expect(csv_cell("-1")).to_equal("'-1")
+        expect(csv_cell("@SUM(A1)")).to_equal("'@SUM(A1)")
+        expect(csv_cell("a=b")).to_equal("a=b")
+        expect(csv_cell("")).to_equal("")
+
+    it "quotes commas and quotes after making the cell safe":
+        expect(csv_cell("a,b")).to_equal("\"a,b\"")
+        expect(csv_cell("say \"hi\"")).to_equal("\"say \"\"hi\"\"\"")
+        expect(csv_cell("=A(\"x\",1)")).to_equal("\"'=A(\"\"x\"\",1)\"")
+
+    it "exports one line per appointment in date and time order":
+        val lines = roster_csv(sample(), None).split("\r\n")
+        expect(lines.len()).to_equal(5)
+        expect(lines[0]).to_equal("appointment,subject,name,date,time,place,marker")
+        expect(lines[1]).to_equal("3,SYN-002,\"Sample, \"\"Ben\"\"\",2027-01-14,16:00,Room 1,synthetic")
+        expect(lines[2]).to_start_with("2,SYN-002,")
+        expect(lines[3]).to_equal("1,SYN-001,'=1+1,2027-01-15,14:00,'@Room,synthetic")
+        expect(lines[4]).to_equal("")
+
+    it "lists one day when a date is given":
+        expect(roster_lines(sample(), Some("2027-01-14")).len()).to_equal(1)
+        expect(roster_lines(sample(), None).len()).to_equal(3)
+        expect(roster_lines(sample(), Some("2027-01-14"))[0]).to_equal("2027-01-14 16:00  SYN-002  Sample, \"Ben\"  Room 1  appointment 3  synthetic")
