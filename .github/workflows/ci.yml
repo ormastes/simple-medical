@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    paths-ignore: ['doc/**', '*.md']
   schedule:
     - cron: '40 3 * * 1'
   workflow_dispatch:
@@ -33,7 +34,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ormastes/simple
-          ref: release/1.0.0
+          ref: 28c1ae7d21ffd16520fb894a159e79cf49c2dd5c
           path: _simple_stdlib
           fetch-depth: 1
           sparse-checkout: |
@@ -51,7 +52,8 @@ jobs:
             [ ! -e "src/$dir" ] || { echo "ERROR: src/$dir is the SDK's and must not be committed" >&2; exit 1; }
           done
 
-      - name: Download and SHA-256 verify latest linux-x86_64 RC compiler
+      # Pinned pair: newer compilers can crash here. To raise it, change the tag below and the library `ref` above.
+      - name: Download and SHA-256 verify the pinned linux-x86_64 RC compiler
         id: sdk
         env:
           GH_TOKEN: ${{ github.token }}
@@ -60,13 +62,7 @@ jobs:
           sdk_dir="$RUNNER_TEMP/simple-sdk"
           cache_dir="$RUNNER_TEMP/rc-cache"
           mkdir -p "$sdk_dir" "$cache_dir"
-          tag=$(gh api 'repos/ormastes/simple/releases?per_page=40' --jq '
-            [ .[] | select(.tag_name | startswith("rc-1.0.0-rc."))
-                  | ([.assets[].name]) as $n
-                  | select(any($n[]; test("^simple-bootstrap-.*-linux-x86_64\\.spk$")))
-                  | select(any($n[]; test("^simple-bootstrap-.*-linux-x86_64\\.spk\\.sha256$")))
-                  | .tag_name ][0] // empty')
-          [ -n "$tag" ] || { echo "ERROR: no linux-x86_64 RC release found" >&2; exit 1; }
+          tag=rc-1.0.0-rc.87
           echo "Using $tag"
           gh release download "$tag" --repo ormastes/simple --dir "$cache_dir" \
             --pattern 'simple-bootstrap-*-linux-x86_64.spk' \
